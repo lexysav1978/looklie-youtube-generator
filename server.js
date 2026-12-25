@@ -1,5 +1,5 @@
 // Локальный помощник: принимает сценарии с сайта, по очереди отправляет их в Higgsfield API
-// и сохраняет готовые видео в папку. Ключ хранится только в файле .env на вашем компьютере.
+// и сохраняет готовые видео в папку. Подключения берутся из ЛАИ.
 // Запуск: node server.js   (или двойной клик по start-server.bat)
 const http = require('http');
 const { spawn } = require('child_process');
@@ -17,7 +17,9 @@ if (fs.existsSync(envPath)) {
     if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   }
 }
-const KEY = process.env.HF_KEY || env.HF_KEY || '';
+const { standalone } = require('../1CobmenUt-BP/src/connections');
+const { AppError } = require('../1CobmenUt-BP/src/errors');
+const KEY = standalone().HF_KEY;
 const MODE = process.env.MODE || env.MODE || (KEY ? 'api' : 'hf');   // hf = Higgsfield CLI (hf.exe, уже авторизован), cli = через Claude CLI, api = через ключ
 const CLI_MODEL = process.env.CLI_MODEL || env.CLI_MODEL || 'grok_video_v15_lite';
 const CLAUDE_ARGS = process.env.CLAUDE_ARGS || env.CLAUDE_ARGS || '--dangerously-skip-permissions';
@@ -31,7 +33,7 @@ const POLL_MS = 8000;
 const TIMEOUT_MS = 20 * 60 * 1000;
 
 if (MODE === 'api' && !KEY.includes(':')) {
-  console.error('Режим api: не найден ключ HF_KEY. Создайте файл .env рядом с server.js (см. .env.example): HF_KEY=ID:SECRET');
+  console.error('Режим api: не найден ключ HF_KEY. Укажите ключ Higgsfield API в глобальных настройках ЛАИ');
   process.exit(1);
 }
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -88,7 +90,7 @@ async function hf(url, opts = {}) {
 // ---------- режим CLI: Claude Code + Higgsfield MCP ----------
 function runClaude(promptText) {
   return new Promise((resolve, reject) => {
-    const child = spawn('claude', ['-p', ...CLAUDE_ARGS.split(' ').filter(Boolean)], { shell: true, cwd: __dirname });
+    const child = spawn('claude', ['-p', ...CLAUDE_ARGS.split(' ').filter(Boolean)], { shell: true, cwd: __dirname, env: { ...process.env, ANTHROPIC_API_KEY: standalone().ANTHROPIC_API_KEY } });
     let out = '', err = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('Превышено время ожидания Claude CLI')); }, TIMEOUT_MS);
     child.stdout.on('data', (d) => (out += d));
@@ -125,9 +127,10 @@ async function runJobCli(job) {
 }
 
 // ---------- режим hf: Higgsfield CLI (как в проекте «Автоматизация Контента»), вход уже выполнен ----------
-function runHf(args, input) {
+async function runHf(args, input) {
+  const credentials = await require('../LOOKLIE/ContentPlan/src/higgsfield').cliCredentials(AppError);
   return new Promise((resolve, reject) => {
-    const child = spawn(HF_BIN, args, { windowsHide: true });
+    const child = spawn(HF_BIN, args, { windowsHide: true, env: { ...process.env, ...credentials.env } });
     let out = '', err = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('Превышено время ожидания Higgsfield')); }, TIMEOUT_MS);
     child.stdout.on('data', (d) => (out += d));
@@ -135,7 +138,7 @@ function runHf(args, input) {
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error((err || out || 'hf завершился с кодом ' + code).trim().slice(0, 400))); });
     child.stdin.end(input);   // промпт идёт через stdin
-  });
+  }).finally(credentials.close);
 }
 
 const costCache = {};   // id модели -> {credits, at}
